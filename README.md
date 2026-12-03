@@ -49,7 +49,7 @@ RX 580、Vega、890M / 8060S / 860M 等未支持型号会使用 CPU。同时有 
    .\.venv\Scripts\python.exe -c "from gui.backend import load_settings; from scripts.prepare import detect_engine; d=load_settings().device; print('cu118' if d=='cpu' else detect_engine(d)[0])"
    ```
 
-2. **下载对应分卷。** 打开 [引擎 v1.10 的下载文件列表](https://github.com/TransWithAI/Faster-Whisper-TransWithAI-ChickenRice/releases/expanded_assets/v1.10)，按 `Ctrl+F` 搜索“代号-nomodel”，例如 `cu122-nomodel`。下载所有匹配文件：`cu` 开头的代号要取 `.zip.0000` 和 `.zip.0001` 两个分卷，`gfx` 开头的只取 `.zip.0000`。也可以在另一台能访问 GitHub 的电脑上下载后拷回来。
+2. **只下载本机代号的 `nomodel` 数字分卷。** 在[引擎 v1.10 的下载文件列表](https://github.com/TransWithAI/Faster-Whisper-TransWithAI-ChickenRice/releases/expanded_assets/v1.10)按 `Ctrl+F` 搜索“代号-nomodel.zip.000”，例如 `cu122-nomodel.zip.000`。代号以 `cu` 开头时下载 `.0000` 和 `.0001` 两卷，以 `gfx` 开头时只下载 `.0000`。跳过 `.manifest` 和带 `-transcribe`、`-translate` 的文件。也可以在另一台电脑下载后拷回来。
 3. **放好分卷，再运行脚本。** 保留下载文件的原名和分卷格式，把它们直接放进工作台的 `.setup` 文件夹。例如第一卷的路径是 `.setup\faster_whisper_transwithai_windows_cu122-nomodel.zip.0000`。再次双击 `首次使用-下载所需文件.cmd`，脚本会校验本地分卷，自动合并并安装到 `engine`。看到 **“准备完成！”** 后，双击 `启动字幕工作台.bat` 即可使用。
 
 ## 下载来源
