@@ -41,11 +41,13 @@ RX 580、Vega、890M / 8060S / 860M 等未支持型号会使用 CPU。同时有 
 
 ## 常见问题
 
-1. **下载失败怎么办？** 检查网络是否能访问 GitHub 和 Hugging Face，必要时开启代理（挂梯），然后重新双击下载脚本继续。
+**启动脚本后显示下载失败怎么办？** 检查网络是否能访问 GitHub 和 Hugging Face，必要时开启代理（挂梯），然后重新双击下载脚本继续。
 
-### “正在下载字幕处理程序”失败，怎么手动安装引擎？
+**若无法使用脚本直接下载，则采用手动下载的方式**
 
-1. **查本机需要哪个引擎。** 在运行工作台的电脑上，打开 `首次使用-下载所需文件.cmd` 所在的文件夹，在资源管理器地址栏输入 `powershell` 并按回车。复制下面这行命令运行，记下显示的代号，例如 `cu122`。
+## 怎么手动安装引擎？
+
+1. **先查本机需要哪个引擎。** 在运行工作台的电脑上，打开 `首次使用-下载所需文件.cmd` 所在的文件夹，在资源管理器地址栏输入 `powershell` 并按回车。复制下面这行命令运行，记下显示的代号，例如 `cu122`。
 
    ```powershell
    .\.venv\Scripts\python.exe -c "from gui.backend import load_settings; from scripts.prepare import detect_engine; d=load_settings().device; print('cu118' if d=='cpu' else detect_engine(d)[0])"
@@ -53,6 +55,12 @@ RX 580、Vega、890M / 8060S / 860M 等未支持型号会使用 CPU。同时有 
 
 2. **只下载本机代号的 `nomodel` 数字分卷。** 在[引擎 v1.10 的下载文件列表](https://github.com/TransWithAI/Faster-Whisper-TransWithAI-ChickenRice/releases/expanded_assets/v1.10)按 `Ctrl+F` 搜索“代号-nomodel.zip.000”，例如 `cu122-nomodel.zip.000`。代号以 `cu` 开头时下载 `.0000` 和 `.0001` 两卷，以 `gfx` 开头时只下载 `.0000`。跳过 `.manifest` 和带 `-transcribe`、`-translate` 的文件。也可以在另一台电脑下载后拷回来。
 3. **放好分卷，再运行脚本。** 保留下载文件的原名和分卷格式，把它们直接放进工作台的 `.setup` 文件夹。例如第一卷的路径是 `.setup\faster_whisper_transwithai_windows_cu122-nomodel.zip.0000`。再次双击 `首次使用-下载所需文件.cmd`，脚本会校验本地分卷，自动合并并安装到 `engine`。看到 **“准备完成！”** 后，双击 `启动字幕工作台.bat` 即可使用。
+
+## 怎么手动下载所需模型？
+
+**下方提供度盘直链下载。**
+
+## 准备好以上两项，重新启动 `首次使用-下载所需文件.cmd`,等待一会儿，应当能直接启动。
 
 ## 下载来源
 
@@ -63,6 +71,7 @@ RX 580、Vega、890M / 8060S / 860M 等未支持型号会使用 CPU。同时有 
 | [ChickenRice 引擎](https://github.com/TransWithAI/Faster-Whisper-TransWithAI-ChickenRice/releases/tag/v1.10) | 处理音频、生成字幕 |
 | [中文翻译模型](https://huggingface.co/chickenrice0721/whisper-large-v2-translate-zh-v0.2-st-ct2) | 日语音频 → 中文字幕 |
 | [日文转录模型](https://huggingface.co/TransWithAI/whisper-ja-1.5B-ct2) | 日语音频 → 日文字幕，按需下载 |
+| [度盘直链](https://pan.baidu.com/s/1ZHx8lRGg4lYb1KsrJFXGIg?pwd=6767) | 包含两种模型，解压后放在根目录即可(针对手动下载的人) |
 
 ## 致谢与许可
 
