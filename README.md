@@ -47,7 +47,25 @@ RX 580、Vega、890M / 8060S / 860M 等未支持型号会使用 CPU。同时有 
 
 ## 怎么手动安装引擎？
 
-1. **先查本机需要哪个引擎。** 在运行工作台的电脑上，打开 `首次使用-下载所需文件.cmd` 所在的文件夹，在资源管理器地址栏输入 `powershell` 并按回车。复制下面这行命令运行，记下显示的代号，例如 `cu122`。
+1. **查显卡，对照下表选包。** 先看首次使用窗口里的“将使用……处理字幕”。如果显示 **CPU**，直接选 `cu118`。如果显示显卡，按 `Ctrl+Shift+Esc` 打开任务管理器，在「性能 → GPU」查看完整型号。有多个 GPU 时逐个查看；如果同时有 NVIDIA 和 AMD 独显，以首次使用窗口显示的品牌为准。
+
+   **NVIDIA 用户**再打开 PowerShell，输入 `nvidia-smi`，查看顶部的 `CUDA Version` 或 `CUDA UMD Version`。这个数字表示当前驱动支持的最高 CUDA 版本。例如 RTX 4060 显示 12.8，按下表仍选 `cu122`（CUDA 12.2 引擎）。**AMD 用户**直接用 Radeon RX 型号中的四位数字查表，例如 RX 7800 XT 查 7800。
+
+   | 电脑或运行设备 | 自查结果 | 手动下载的引擎代号 |
+   |---|---|---|
+   | NVIDIA GeForce RTX 50 系列 | CUDA ≥ 12.8 | `cu128` |
+   | NVIDIA GeForce GTX 10 / 16 系列 | CUDA ≥ 11.8 | `cu118` |
+   | 其他 NVIDIA 显卡（含 RTX 20 / 30 / 40 系列） | CUDA ≥ 12.2 | `cu122` |
+   | 其他 NVIDIA 显卡（含 RTX 20 / 30 / 40 系列） | 11.8 ≤ CUDA < 12.2 | `cu118` |
+   | AMD Radeon RX 5000 系列 | 5300、5500、5600、5700 | `gfx101x_dgpu` |
+   | AMD Radeon RX 6000 系列 | 6300、6400、6450、6500、6550、6600、6650、6700、6750、6800、6850、6900、6950 | `gfx103x_dgpu` |
+   | AMD Radeon RX 7000 系列 | 7400、7600、7650、7700、7800、7900 | `gfx110x_all` |
+   | AMD Radeon RX 9000 系列 | 9060、9070 | `gfx120x_all` |
+   | CPU（含仅有 Intel 核显或未适配 AMD 显卡的电脑） | 首次使用窗口显示“将使用 CPU 处理字幕” | `cu118`，实际使用 CPU |
+
+   如果 RTX 50 系列显示的 CUDA 低于 12.8，或其他 NVIDIA 显卡低于 11.8，请先更新 NVIDIA 显卡驱动，再运行首次使用脚本。
+
+   **也可以直接查询脚本选中的代号。** 打开 `首次使用-下载所需文件.cmd` 所在的文件夹，在资源管理器地址栏输入 `powershell` 并按回车，运行下面这行命令。记下输出的代号，继续第 2 步。
 
    ```powershell
    .\.venv\Scripts\python.exe -c "from gui.backend import load_settings; from scripts.prepare import detect_engine; d=load_settings().device; print('cu118' if d=='cpu' else detect_engine(d)[0])"
