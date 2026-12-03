@@ -41,6 +41,17 @@ RX 580、Vega、890M / 8060S / 860M 等未支持型号会使用 CPU。同时有 
 
 1. **下载失败怎么办？** 检查网络是否能访问 GitHub 和 Hugging Face，必要时开启代理（挂梯），然后重新双击下载脚本继续。
 
+### “正在下载字幕处理程序”失败，怎么手动安装引擎？
+
+1. **查本机需要哪个引擎。** 在运行工作台的电脑上，打开 `首次使用-下载所需文件.cmd` 所在的文件夹，在资源管理器地址栏输入 `powershell` 并按回车。复制下面这行命令运行，记下显示的代号，例如 `cu122`。
+
+   ```powershell
+   .\.venv\Scripts\python.exe -c "from gui.backend import load_settings; from scripts.prepare import detect_engine; d=load_settings().device; print('cu118' if d=='cpu' else detect_engine(d)[0])"
+   ```
+
+2. **下载对应分卷。** 打开 [引擎 v1.10 的下载文件列表](https://github.com/TransWithAI/Faster-Whisper-TransWithAI-ChickenRice/releases/expanded_assets/v1.10)，按 `Ctrl+F` 搜索“代号-nomodel”，例如 `cu122-nomodel`。下载所有匹配文件：`cu` 开头的代号要取 `.zip.0000` 和 `.zip.0001` 两个分卷，`gfx` 开头的只取 `.zip.0000`。也可以在另一台能访问 GitHub 的电脑上下载后拷回来。
+3. **放好分卷，再运行脚本。** 保留下载文件的原名和分卷格式，把它们直接放进工作台的 `.setup` 文件夹。例如第一卷的路径是 `.setup\faster_whisper_transwithai_windows_cu122-nomodel.zip.0000`。再次双击 `首次使用-下载所需文件.cmd`，脚本会校验本地分卷，自动合并并安装到 `engine`。看到 **“准备完成！”** 后，双击 `启动字幕工作台.bat` 即可使用。
+
 ## 下载来源
 
 下载脚本会自动获取以下文件，也可以点击链接自行下载。
