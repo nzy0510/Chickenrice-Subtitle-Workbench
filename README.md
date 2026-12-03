@@ -25,7 +25,11 @@
 
 ## AMD 显卡
 
-首次下载会识别显卡，自动选择对应引擎。支持上游列出的 **Radeon RX 5000、6000、7000、9000 系列独显**，具体型号见[上游支持列表](https://github.com/TransWithAI/Faster-Whisper-TransWithAI-ChickenRice/blob/v1.10/README.md#amd-显卡rocmhip-amd-gpu-rocmhip)。请先安装 AMD 显卡驱动；引擎已内置 ROCm/HIP 运行文件，无需另外安装 ROCm。
+首次下载会识别显卡，自动选择对应引擎。支持上游列出的 **Radeon RX 5000、6000、7000、9000 系列独显**，具体型号见[上游支持列表](https://github.com/TransWithAI/Faster-Whisper-TransWithAI-ChickenRice/blob/v1.10/README.md#amd-显卡rocmhip-amd-gpu-rocmhip)。请先安装 AMD 显卡驱动。引擎自带 ROCm/HIP 运行文件。
+
+**RX 6800 XT 提示缺少 gfx1030 或 TensileLibrary**：`gfx103x_dgpu` 是这张显卡对应的引擎，上游 v1.10 包缺少它需要的 rocBLAS 计算库。安装 [AMD HIP SDK for Windows 6.4.2](https://rocm.docs.amd.com/projects/install-on-windows/en/docs-6.4.2/index.html)，包含 rocBLAS 组件，然后关闭并重新打开工作台，选择 **AMD GPU** 重试。工作台会为识别到的 RX 6800、6800 XT、6900 XT 和 6950 XT 从本机 SDK 查找计算库。已有的模型可以继续使用。
+
+如果是自定义安装路径、多张 AMD 显卡或仍提示找不到库，可在 Windows 用户环境变量中新建 `ROCBLAS_TENSILE_LIBPATH`，填入 SDK 实际的库目录，例如 `C:\Program Files\AMD\ROCm\6.4\bin\rocblas\library`，确认其中有文件名带 `gfx1030` 的数据文件和计算内核，再重启工作台。需要先出字幕时，可在参数设置中选择 **CPU**。[上游用户的解决记录](https://github.com/TransWithAI/Faster-Whisper-TransWithAI-ChickenRice/issues/67#issuecomment-5584295609)
 
 **已经使用旧版的 AMD 用户**：在工作台中将运行设备改为“AMD GPU”，关闭窗口保存选择，再运行 `首次使用-下载所需文件.cmd`。模型会复用，旧引擎会保存在 `.setup` 的备份目录。AMD 默认选择“自动精度”。
 

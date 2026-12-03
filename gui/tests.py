@@ -128,6 +128,42 @@ class BackendTests(Fixture):
         self.assertEqual(args[args.index("--device") + 1], "amd")
         self.assertEqual(args[args.index("--compute_type") + 1], "auto")
 
+    @unittest.skipUnless(os.name == "nt", "Windows HIP SDK")
+    def test_rx6800xt_uses_sdk_library_only_in_engine_process(self):
+        (self.engine.parent / "engine-variant.txt").write_text("gfx103x_dgpu")
+        lib = self.root / "HIP SDK/bin/rocblas/library"
+        lib.mkdir(parents=True)
+        (lib / "TensileLibrary_lazy_gfx1030.dat").write_bytes(b"index")
+        (lib / "Kernels.so-000-gfx1030.hsaco").write_bytes(b"kernel")
+        self.fake.write_text("import os\nprint('TENSILE=' + os.environ['ROCBLAS_TENSILE_LIBPATH'], flush=True)\n"
+                             + FAKE_ENGINE, encoding="utf-8")
+        with patch.dict(os.environ, {"HIP_PATH": str(self.root / "HIP SDK")}), \
+                patch("backend.subprocess.check_output", return_value=b"AMD Radeon RX 6800 XT\r\n"):
+            os.environ.pop("ROCBLAS_TENSILE_LIBPATH", None)
+            events = []
+            run = self.runner(lambda *e: events.append(e)).run(
+                [self.source()], replace(self.settings, device="amd", compute="auto"))
+            self.assertEqual(run["results"][0]["status"], "done")
+            self.assertIn(("log", "TENSILE=" + str(lib.resolve())), events)
+            self.assertNotIn("ROCBLAS_TENSILE_LIBPATH", os.environ)
+
+    @unittest.skipUnless(os.name == "nt", "Windows HIP SDK")
+    def test_rx6800xt_missing_kernels_stops_before_launch_and_honors_manual_override(self):
+        (self.engine.parent / "engine-variant.txt").write_text("gfx103x_dgpu")
+        # An SDK index without its GPU kernels cannot repair the upstream package.
+        lib = self.root / "bin/rocblas/library"
+        lib.mkdir(parents=True)
+        (lib / "TensileLibrary_lazy_gfx1030.dat").write_bytes(b"index")
+        settings = replace(self.settings, device="amd", compute="auto")
+        with patch.dict(os.environ, {"HIP_PATH": str(self.root), "ProgramFiles": str(self.root)}), \
+                patch("backend.subprocess.check_output", return_value=b"AMD Radeon RX 6800 XT\r\n"):
+            os.environ.pop("ROCBLAS_TENSILE_LIBPATH", None)
+            with self.assertRaisesRegex(ValueError, "HIP SDK 6.4.2"):
+                self.runner().run([self.source()], settings)
+            os.environ["ROCBLAS_TENSILE_LIBPATH"] = str(self.root / "manual")
+            run = self.runner().run([self.source()], settings)
+            self.assertEqual(run["results"][0]["status"], "done")
+
     def test_wrong_gpu_engine_is_blocked_but_cpu_can_use_either(self):
         source = self.source()
         with self.assertRaisesRegex(ValueError, "引擎"):

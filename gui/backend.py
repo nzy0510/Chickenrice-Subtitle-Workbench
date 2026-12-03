@@ -157,6 +157,50 @@ def engine_supports_device(device, engine=ENGINE):
     return (device == "amd") == amd_engine
 
 
+def uses_desktop_gfx1030():
+    """Only apply the workaround when the AMD adapter model is unambiguous."""
+    try:
+        names = subprocess.check_output([
+            "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+            "Get-CimInstance Win32_VideoController -ErrorAction Stop | Select-Object -ExpandProperty Name",
+        ], timeout=8, creationflags=subprocess.CREATE_NO_WINDOW, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    amd = [name for name in names.splitlines() if re.search(rb"AMD|Radeon", name, re.I)]
+    return bool(amd) and all(re.search(rb"\bRX\s*(?:6800(?:\s*XT)?|69[05]0\s*XT)\s*$", name, re.I)
+                             for name in amd)
+
+
+def gfx1030_library(engine):
+    """Locate the external rocBLAS catalog for an affected Windows AMD engine."""
+    if os.name != "nt" or os.environ.get("ROCBLAS_TENSILE_LIBPATH"):
+        return None
+    marker = engine.parent / "engine-variant.txt"
+    bundled = engine.parent / "_internal/_rocm_sdk_libraries_custom/bin/rocblas/library"
+    if marker.is_file():
+        if marker.read_text(encoding="utf-8").strip() != "gfx103x_dgpu":
+            return None
+    elif not bundled.is_dir():
+        return None
+    catalogs = ("TensileLibrary_lazy_gfx1030.dat", "TensileLibrary_gfx1030.dat")
+    if any((bundled / name).is_file() for name in (*catalogs, "TensileLibrary.dat")):
+        return None
+    if not uses_desktop_gfx1030():
+        return None
+    sdk_roots = []
+    if os.environ.get("HIP_PATH"):
+        sdk_roots.append(Path(os.environ["HIP_PATH"]))
+    sdk_roots.append(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "AMD/ROCm/6.4")
+    for sdk in sdk_roots:
+        library = sdk / "bin/rocblas/library"
+        if (any((library / name).is_file() for name in catalogs)
+                and any(p.suffix.lower() in {".co", ".hsaco"} for p in library.glob("*gfx1030*"))):
+            return library.resolve()
+    raise ValueError("缺少 RX 6800/6900 系列显卡（gfx1030）的 rocBLAS 计算库。"
+                     "请安装 Windows 版 AMD HIP SDK 6.4.2（含 rocBLAS）并重新启动工作台，"
+                     "或在参数设置中切换到 CPU。自定义安装路径见 README 的 AMD 显卡说明。")
+
+
 def validate(settings, sources, engine=ENGINE):
     if not engine.is_file():
         raise ValueError(f"找不到推理程序：{engine}")
@@ -292,6 +336,7 @@ class Runner:
 
     def run(self, sources, settings, work_queue=None):
         validate(settings, sources, self.engine)
+        env = {}
         work_queue = work_queue if work_queue is not None else WorkQueue(sources)
         run_dir = self.runs_dir / (datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6])
         run_dir.mkdir(parents=True)
@@ -353,11 +398,17 @@ class Runner:
                         return True
 
                     command = self.command + build_args(settings, batch, destination, config)
+                    if not env:
+                        env.update(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1",
+                                   HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+                        library = gfx1030_library(self.engine) if settings.device == "amd" else None
+                        if library:
+                            env["ROCBLAS_TENSILE_LIBPATH"] = str(library)
+                            log.write(f"使用 gfx1030 计算库：{library}\n")
+                            self.emit("log", f"使用 gfx1030 计算库：{library}")
                     log.write("COMMAND " + subprocess.list2cmdline(command) + "\n")
                     log.flush()
                     self.emit("stage", "正在加载模型…")
-                    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1",
-                               HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
                     process = subprocess.Popen(command, cwd=str(self.engine.parent), env=env,
                                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                                stderr=subprocess.STDOUT,
@@ -387,6 +438,12 @@ class Runner:
                             log.write(line + "\n")
                             log.flush()
                             self.emit("log", line)
+                            if (settings.device == "amd" and "rocBLAS error: Cannot read" in line
+                                    and "TensileLibrary" in line and re.search(r"\bgfx1030\b", line)):
+                                hint = ("gfx1030 计算库加载失败。请检查 ROCBLAS_TENSILE_LIBPATH 指向的目录，"
+                                        "按 README 的 AMD 显卡说明设置 HIP SDK 6.4.2，或切换到 CPU。")
+                                self.emit("log", hint)
+                                log.write(hint + "\n")
                             event = parse_progress(line)
                             if event:
                                 if event[0] == "file":
