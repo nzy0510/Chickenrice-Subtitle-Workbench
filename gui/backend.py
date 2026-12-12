@@ -14,6 +14,12 @@ from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from pathlib import Path
 
+if os.name == "nt":
+    if __package__:
+        from .windows_job import EngineJob
+    else:
+        from windows_job import EngineJob
+
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / ".gui"
 
@@ -322,15 +328,19 @@ class Runner:
     def cancel(self):
         self.cancelled.set()
 
-    def _stop(self, process):
+    def _stop(self, process, job):
+        if job is not None:
+            job.close()
+            return
         if process.poll() is not None:
             return
         if os.name == "nt":
-            # Only the process tree created by this runner is stopped.
-            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                           capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=10)
-        else:
-            process.kill()
+            # Fallback for environments that disallow assigning a nested job.
+            try:
+                subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                               capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         if process.poll() is None:
             process.kill()
 
@@ -423,18 +433,30 @@ class Runner:
                             lines.put(None)
 
                     reader = threading.Thread(target=read_stdout, daemon=True)
-                    reader.start()
                     current_source = None
+                    job = None
                     try:
-                        while True:
-                            if self.cancelled.is_set():
-                                self._stop(process)
+                        if os.name == "nt":
+                            try:
+                                job = EngineJob(process)
+                            except OSError as error:
+                                if process.poll() is None:
+                                    log.write(f"无法绑定推理进程，停止时将使用 taskkill：{error}\n")
+                        log.write(f"推理进程 PID {process.pid} 已启动\n")
+                        log.flush()
+                        reader.start()
+                        output_closed = False
+                        while not output_closed or process.poll() is None:
+                            # A child can keep the pipe open after infer.exe exits.
+                            if self.cancelled.is_set() or (job is not None and process.poll() is not None):
+                                self._stop(process, job)
                             try:
                                 line = lines.get(timeout=0.1)
                             except queue.Empty:
                                 continue
                             if line is None:
-                                break
+                                output_closed = True
+                                continue
                             log.write(line + "\n")
                             log.flush()
                             self.emit("log", line)
@@ -451,12 +473,13 @@ class Runner:
                                         collect_output(current_source)
                                     current_source = Path(event[1])
                                 self.emit(*event)
-                        exit_code = process.wait()
                     finally:
-                        if process.poll() is None:
-                            self._stop(process)
-                        reader.join(timeout=3)
+                        self._stop(process, job)
+                        exit_code = process.wait()
+                        if reader.ident is not None:
+                            reader.join(timeout=3)
                         process.stdout.close()
+                    log.write(f"推理进程 PID {process.pid} 已退出，退出码 {exit_code}\n")
                     if exit_code and not self.cancelled.is_set():
                         manifest["engine_errors"].append(exit_code)
                         self.emit("log", f"推理程序退出码：{exit_code}。请查看上方错误信息。")

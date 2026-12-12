@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Use its normal platform with hidden widgets instead.
 
 import json
+import subprocess
 import tempfile
 import threading
 import time
@@ -258,6 +259,66 @@ class BackendTests(Fixture):
         self.assertFalse(thread.is_alive())
         self.assertTrue(results[0]["cancelled"])
         self.assertEqual([r["status"] for r in results[0]["results"]], ["cancelled", "cancelled"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows process lifetime")
+    def test_forced_workbench_exit_terminates_the_running_engine(self):
+        # Simulate inference that doesn't need to write another progress update.
+        self.fake.write_text("import os, sys, time\nos.chdir(os.path.dirname(sys.executable))\n"
+                             "print(os.getpid(), flush=True)\ntime.sleep(10)\n")
+        host = """
+import os, sys
+from pathlib import Path
+from backend import Runner, Settings
+
+def emit(kind, data):
+    if kind == 'log' and data.isdecimal():
+        print(data, flush=True)
+        os._exit(0)  # No Python cleanup, as when Task Manager ends the workbench.
+
+root = Path(sys.argv[1])
+runner = Runner(emit, root / 'runs', root / 'engine/infer.exe', [sys.executable, str(root / 'fake.py')])
+runner.run([Path(sys.argv[2])], Settings(translate_model=str(root / 'model')))
+"""
+        pid = int(subprocess.check_output(
+            [sys._base_executable, "-c", host, str(self.root), str(self.source())],
+            cwd=ROOT / "gui", timeout=10, creationflags=subprocess.CREATE_NO_WINDOW))
+        self.assert_process_exited(pid)
+
+    @unittest.skipUnless(os.name == "nt", "Windows process lifetime")
+    def test_completed_batch_releases_background_engine_child(self):
+        self.fake.write_text(
+            "import os, subprocess, sys\n"
+            "child = subprocess.Popen([sys._base_executable, '-c', 'import time; time.sleep(10)'], "
+            "cwd=os.path.dirname(sys.executable), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            "print(child.pid, flush=True)\n" + FAKE_ENGINE, encoding="utf-8")
+        logs = []
+        runner = self.runner(lambda kind, data: logs.append(data) if kind == "log" else None)
+        run = runner.run([self.source("one"), self.source("two")], self.settings)
+        self.assertEqual([r["status"] for r in run["results"]], ["done", "done"])
+        self.assert_process_exited(int(logs[0]))
+
+    def assert_process_exited(self, pid):
+        import _winapi
+
+        try:
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+        except OSError as error:
+            if error.winerror == 87:  # The engine already exited.
+                return
+            raise
+        try:
+            self.assertEqual(_winapi.WaitForSingleObject(handle, 2000), _winapi.WAIT_OBJECT_0,
+                             f"Inference process {pid} is still running")
+        finally:
+            _winapi.CloseHandle(handle)
+
+    @unittest.skipUnless(os.name == "nt", "Windows process lifetime")
+    def test_cancel_still_works_when_job_assignment_is_denied(self):
+        runner = self.runner(lambda kind, data: runner.cancel() if kind == "file" else None)
+        with patch("backend.EngineJob", side_effect=PermissionError("nested job denied")):
+            result = runner.run([self.source("slow")], self.settings)
+        self.assertTrue(result["cancelled"])
+        self.assertEqual(result["results"][0]["status"], "cancelled")
 
     def test_release_upgrade_reuses_legacy_extracted_engine(self):
         from backend import resolve_engine
