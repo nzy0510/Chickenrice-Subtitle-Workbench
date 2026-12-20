@@ -255,9 +255,13 @@ def build_args(settings, sources, destination, config):
     # argparse.REMAINDER in the engine requires every option before the input paths.
     args = ["--model_name_or_path", str(settings.model.resolve()), "--device", settings.device,
             "--compute_type", settings.compute, "--task", settings.task,
-            "--sub_formats", settings.formats, "--audio_suffixes", SUFFIXES,
-            "--output_dir", str(destination.resolve()), "--generation_config", str(config.resolve()),
-            "--log_level", "DEBUG"]
+            "--sub_formats", settings.formats, "--audio_suffixes", SUFFIXES]
+    # In "源文件旁" mode the engine defaults to writing each subtitle next to its own
+    # input file (see infer.py), which matches output_dir() and lets files from
+    # different folders share a single engine process.
+    if destination is not None:
+        args += ["--output_dir", str(destination.resolve())]
+    args += ["--generation_config", str(config.resolve()), "--log_level", "DEBUG"]
     if settings.overwrite:
         args.append("--overwrite")
     return args + [str(p.resolve()) for p in sources]
@@ -377,19 +381,24 @@ class Runner:
             return batches
 
         def process(round_sources, log):
+            # In "源文件旁" mode all outputs land beside their own sources, so every
+            # source can share one engine process regardless of folder. Other modes
+            # keep grouping by output directory.
+            source_mode = settings.output_source and not settings.output
             groups = defaultdict(list)
             for source in round_sources:
                 outputs = expected_outputs(source, settings)
                 if not settings.overwrite and all(p.exists() for p in outputs):
                     result(source, "skipped", "已有字幕，已跳过", outputs)
                 else:
-                    groups[output_dir(source, settings)].append(source)
+                    groups[None if source_mode else output_dir(source, settings)].append(source)
 
             for destination, group in groups.items():
                 for batch in collect_batches(destination, group):
                     if self.cancelled.is_set():
                         break
-                    destination.mkdir(parents=True, exist_ok=True)
+                    if destination is not None:
+                        destination.mkdir(parents=True, exist_ok=True)
                     before = {str(p): (p.stat().st_mtime_ns, p.stat().st_size) if p.exists() else None
                               for source in batch for p in expected_outputs(source, settings)}
 
