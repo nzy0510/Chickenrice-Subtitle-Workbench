@@ -8,6 +8,7 @@ import queue
 import re
 import subprocess
 import threading
+import time
 import uuid
 from collections import defaultdict
 from dataclasses import asdict, dataclass, fields
@@ -22,6 +23,10 @@ if os.name == "nt":
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / ".gui"
+
+# 看门狗：引擎推理完成后偶发卡在退出阶段（stdout 不关闭），GUI 会永久等待。
+# 仅当进程仍存活、超过空闲阈值且本批字幕已全部落盘时，判定假死并主动结束。
+WATCHDOG_IDLE_SECONDS = 120
 
 
 def resolve_engine(root=ROOT):
@@ -409,9 +414,12 @@ class Runner:
                         if not written:
                             return False
                         try:
-                            cues = read_cues(outputs[0])
-                            result(source, "done" if cues else "empty",
-                                   f"已生成 · {len(cues)} 条字幕" if cues else "未检测到对白", outputs)
+                            # 校验所有选中的字幕格式：任一格式损坏即整体失败，
+                            # 不能只看第一个格式就判定完成（否则 SRT 正常、VTT 损坏也会被记为 done）。
+                            cues = [read_cues(output) for output in outputs]
+                            count = len(cues[0])
+                            result(source, "done" if count else "empty",
+                                   f"已生成 · {count} 条字幕" if count else "未检测到对白", outputs)
                         except (ValueError, OSError, UnicodeError) as error:
                             result(source, "failed", str(error))
                         return True
@@ -444,6 +452,8 @@ class Runner:
                     reader = threading.Thread(target=read_stdout, daemon=True)
                     current_source = None
                     job = None
+                    last_line_at = time.monotonic()
+                    watchdog_triggered = False
                     try:
                         if os.name == "nt":
                             try:
@@ -462,7 +472,15 @@ class Runner:
                             try:
                                 line = lines.get(timeout=0.1)
                             except queue.Empty:
+                                if (process.poll() is None
+                                        and time.monotonic() - last_line_at >= WATCHDOG_IDLE_SECONDS
+                                        and all(str(s) in results or collect_output(s) for s in batch)):
+                                    self.emit("log", "看门狗：引擎已完成任务但未退出，自动结束并继续。")
+                                    watchdog_triggered = True
+                                    self._stop(process, job)
+                                    break
                                 continue
+                            last_line_at = time.monotonic()
                             if line is None:
                                 output_closed = True
                                 continue
@@ -489,7 +507,7 @@ class Runner:
                             reader.join(timeout=3)
                         process.stdout.close()
                     log.write(f"推理进程 PID {process.pid} 已退出，退出码 {exit_code}\n")
-                    if exit_code and not self.cancelled.is_set():
+                    if exit_code and not self.cancelled.is_set() and not watchdog_triggered:
                         manifest["engine_errors"].append(exit_code)
                         self.emit("log", f"推理程序退出码：{exit_code}。请查看上方错误信息。")
                     for source in batch:
