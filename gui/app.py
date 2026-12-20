@@ -1,6 +1,7 @@
 """ChickenRice desktop workbench, using the locally installed PyQt5 runtime."""
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -30,7 +31,8 @@ from backend import (
 from desktop_instance import APP_TITLE, activate_window, instance_lock_path
 
 # 队列快照：导入/移除文件时实时写盘，启动时先读入旧队列再接受新导入。
-QUEUE_RESTORE_FILE = DATA / "queue_restore.txt"
+QUEUE_RESTORE_FILE = DATA / "queue_restore.json"
+QUEUE_SNAPSHOT_VERSION = 1
 
 
 def configure_qt_plugins():
@@ -217,30 +219,63 @@ class Window(QMainWindow):
             self._queue_restored = True
 
     def _restore_queue_from_file(self):
-        """启动时从 .gui/queue_restore.txt 恢复上次导入的文件队列。"""
-        path = QUEUE_RESTORE_FILE
-        try:
-            lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()] if path.exists() else []
-        except OSError:
-            lines = []
-        existing = [p for p in lines if os.path.isfile(p)]
+        """启动时从队列快照恢复上次导入的文件，连同每项上次的处理结果。"""
+        entries = self._read_queue_snapshot()
+        existing = [entry for entry in entries if os.path.isfile(entry["path"])]
+        missing = len(entries) - len(existing)
         if existing:
-            self.add_paths([Path(p) for p in existing])
+            self.add_paths([Path(entry["path"]) for entry in existing])
+            for entry in existing:
+                # 只恢复展示用的状态与说明；字幕路径按当前设置重新算，设置可能已经改过。
+                status = entry.get("status")
+                if not status or status == "running":
+                    continue
+                self.records[entry["path"]] = {
+                    "source": entry["path"], "status": status,
+                    "message": entry.get("message", ""),
+                    "outputs": [str(p) for p in expected_outputs(Path(entry["path"]), self.settings)]
+                    if status in {"done", "empty", "skipped"} else [],
+                }
+            self.refresh_table()
             self.log.appendPlainText(
                 f"已恢复上次队列：{len(existing)} 个文件"
-                f"（快照中 {len(lines) - len(existing)} 个已不存在，已跳过）。")
+                + (f"（快照中 {missing} 个已不存在，已跳过）。" if missing else "。"))
+        elif entries:
+            self.log.appendPlainText(f"上次队列中的 {missing} 个文件均已不存在，未恢复。")
         # 旧队列已读入（或确认无快照），此后导入/移除才会写快照。
         self._queue_restored = True
         self._save_queue_snapshot()
 
+    def _read_queue_snapshot(self):
+        """读回快照中的文件条目；快照损坏时按空队列处理，不影响启动。"""
+        try:
+            raw = json.loads(QUEUE_RESTORE_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        files = raw.get("files") if isinstance(raw, dict) else None
+        if not isinstance(files, list):
+            return []
+        return [entry for entry in files
+                if isinstance(entry, dict) and isinstance(entry.get("path"), str)]
+
     def _save_queue_snapshot(self):
-        """把当前队列全量写入快照；恢复旧队列完成前不写，避免覆盖旧快照。"""
+        """把当前队列连同每项状态写入快照；恢复旧队列完成前不写，避免覆盖旧快照。"""
         if not getattr(self, "_queue_restored", True):
             return
+        files = []
+        for source in self.sources:
+            record = self.records.get(str(source), {})
+            entry = {"path": str(source)}
+            if record.get("status"):
+                entry.update(status=record["status"], message=record.get("message", ""))
+            files.append(entry)
+        payload = json.dumps({"version": QUEUE_SNAPSHOT_VERSION, "files": files},
+                             ensure_ascii=False, indent=2)
         try:
-            paths = [str(s) for s in self.sources]
-            QUEUE_RESTORE_FILE.write_text(
-                "\n".join(paths) + ("\n" if paths else ""), encoding="utf-8")
+            # 先写临时文件再替换，避免中途退出留下半截快照。
+            temp = QUEUE_RESTORE_FILE.with_suffix(".tmp")
+            temp.write_text(payload, encoding="utf-8")
+            temp.replace(QUEUE_RESTORE_FILE)
         except OSError:
             pass
 

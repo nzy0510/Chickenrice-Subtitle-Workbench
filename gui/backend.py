@@ -326,7 +326,10 @@ class WorkQueue:
 
 
 class Runner:
-    """One inference process per output folder; model stays loaded across tracks in a group."""
+    """One inference process per output group; model stays loaded across tracks in a group.
+
+    Files are grouped by output folder, except in "源文件旁" mode where every subtitle lands
+    next to its own input file, so all sources share one group and one engine process."""
     def __init__(self, emit, runs_dir=DATA / "runs", engine=ENGINE, command=None):
         self.emit = emit
         self.runs_dir = runs_dir

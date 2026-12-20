@@ -21,6 +21,7 @@ from PyQt5.QtGui import QDragEnterEvent, QDropEvent
 from PyQt5.QtWidgets import QApplication
 
 import app as desktop
+import backend
 from backend import (DATA, PRESETS, ROOT, Runner, Settings, WorkQueue, build_args, discover_files,
                      expected_outputs, load_settings, output_dir, parse_progress, read_cues,
                      save_settings, validate)
@@ -30,9 +31,12 @@ import sys, pathlib, time
 args = sys.argv[1:]
 def option(name):
     return args[args.index(name) + 1]
+def optional(name):
+    return args[args.index(name) + 1] if name in args else None
 inputs = args[args.index('--log_level') + 2:]
 overwrite = '--overwrite' in inputs
 inputs = [i for i in inputs if i != '--overwrite']
+outdir = optional('--output_dir')
 for i, value in enumerate(inputs):
     p = pathlib.Path(value)
     print(f'Processing ({option("--task")}) ({i+1}/{len(inputs)}): {p}', flush=True)
@@ -46,14 +50,45 @@ for i, value in enumerate(inputs):
         sys.exit(7)
     if p.stem == 'missing':
         continue
+    base = pathlib.Path(outdir) if outdir else p.parent
     for fmt in option('--sub_formats').split(','):
-        output = pathlib.Path(option('--output_dir')) / (p.stem + '.' + fmt)
+        output = base / (p.stem + '.' + fmt)
         if output.exists() and not overwrite:
             continue
         text = '' if p.stem == 'silence' else '1\n00:00:00,000 --> 00:00:01,000\n' + '\u4f60\u597d' + '\n\n'
         if p.stem == 'malformed':
             text = 'no timestamps'
-        output.write_text(text.replace('\\n', '\n').replace('\\u4f60\\u597d', '\u4f60\u597d'), encoding='utf-8')
+        output.write_text(text.replace('\\n', '\n').replace('\\u4f60\u597d', '\u4f60\u597d'), encoding='utf-8')
+'''
+
+# Writes every subtitle and then hangs in exit with stdout still open, like the engine
+# occasionally does after a batch; the watchdog must end it once the output is complete.
+HANGING_ENGINE = r'''
+import sys, pathlib, time
+args = sys.argv[1:]
+def option(name):
+    return args[args.index(name) + 1]
+inputs = [i for i in args[args.index('--log_level') + 2:] if i != '--overwrite']
+outdir = pathlib.Path(option('--output_dir'))
+for i, value in enumerate(inputs):
+    p = pathlib.Path(value)
+    print(f'Processing (translate) ({i+1}/{len(inputs)}): {p}', flush=True)
+    outdir.joinpath(p.stem + '.srt').write_text(
+        '1\n00:00:00,000 --> 00:00:01,000\n\u4f60\u597d\n\n', encoding='utf-8')
+print('finished, now hanging in exit', flush=True)
+time.sleep(45)
+'''
+
+# Announces work and then stays silent without writing anything: the watchdog must not
+# treat that as a hang, because no subtitle exists yet.
+SILENT_ENGINE = r'''
+import sys, time
+args = sys.argv[1:]
+inputs = [i for i in args[args.index('--log_level') + 2:] if i != '--overwrite']
+for i, value in enumerate(inputs):
+    print(f'Processing (translate) ({i+1}/{len(inputs)}): {value}', flush=True)
+print('loading the model, nothing to report for a while', flush=True)
+time.sleep(45)
 '''
 
 
@@ -209,6 +244,48 @@ class BackendTests(Fixture):
         self.assertLess(done_one, start_two)
         log = next((self.root / "runs").glob("*/engine.log")).read_text(encoding="utf-8")
         self.assertEqual(log.count("COMMAND "), 1)
+
+    def test_source_side_mode_shares_one_process_and_writes_next_to_sources(self):
+        # "源文件旁" writing is per source file, so folders must not split the batch:
+        # the engine loads the model once instead of once per folder.
+        sources = [self.source("one", "A"), self.source("two", "B"),
+                   self.source("same", "C"), self.source("same", "D")]
+        settings = replace(self.settings, output="", output_source=True, formats="srt,vtt")
+        result = self.runner().run(sources, settings)
+        self.assertEqual([r["status"] for r in result["results"]], ["done"] * len(sources))
+        log = next((self.root / "runs").glob("*/engine.log")).read_text(encoding="utf-8")
+        self.assertEqual(log.count("COMMAND "), 1)
+        self.assertNotIn("--output_dir", log)
+        for source in sources:
+            for target in expected_outputs(source, settings):
+                self.assertEqual(target.parent, source.parent)
+                self.assertTrue(target.exists(), target)
+
+    def test_watchdog_ends_a_hung_engine_once_every_subtitle_is_written(self):
+        self.fake.write_text(HANGING_ENGINE, encoding="utf-8")
+        logs = []
+        runner = self.runner(lambda kind, data: logs.append(data) if kind == "log" else None)
+        with patch.object(backend, "WATCHDOG_IDLE_SECONDS", 1):
+            started = time.monotonic()
+            result = runner.run([self.source("one"), self.source("two")], self.settings)
+        self.assertLess(time.monotonic() - started, 20, "看门狗应及时结束卡住的引擎")
+        self.assertEqual([r["status"] for r in result["results"]], ["done", "done"])
+        self.assertEqual(result["engine_errors"], [], "看门狗结束进程不应记为引擎报错")
+        self.assertTrue(any("看门狗" in line for line in logs))
+
+    def test_watchdog_does_not_fire_while_no_subtitle_is_written(self):
+        self.fake.write_text(SILENT_ENGINE, encoding="utf-8")
+        runner = self.runner()
+        results = []
+        with patch.object(backend, "WATCHDOG_IDLE_SECONDS", 1):
+            worker = threading.Thread(target=lambda: results.append(runner.run([self.source("one")], self.settings)))
+            worker.start()
+            time.sleep(4)
+            self.assertTrue(worker.is_alive(), "还没有字幕时不能判定假死")
+            runner.cancel()
+            worker.join(20)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual([r["status"] for r in results[0]["results"]], ["cancelled"])
 
     def test_existing_manual_subtitle_is_not_changed(self):
         source = self.source()

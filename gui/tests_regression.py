@@ -3,6 +3,7 @@
 1. Multi-format validation: a corrupt secondary format must not be reported done.
 2. Queue restore ordering: a snapshot must be read before new imports can overwrite it.
 """
+import json
 import os
 import sys
 import tempfile
@@ -97,8 +98,10 @@ class QueueRestoreOrderTests(Fixture):
     def test_import_before_restore_fires_does_not_overwrite_old_snapshot(self):
         """恢复计时器触发前导入新文件，不能把旧队列的快照覆盖掉。"""
         old = self.source("old")
-        snapshot = self.root / "queue_restore.txt"
-        snapshot.write_text(str(old) + "\n", encoding="utf-8")
+        snapshot = self.root / "queue_restore.json"
+        snapshot.write_text(json.dumps({"version": 1, "files": [
+            {"path": str(old), "status": "done", "message": "已生成 · 3 条字幕"}]},
+            ensure_ascii=False), encoding="utf-8")
         new = self.source("new")
         settings_path = self.root / "gui-settings.json"
         with patch.object(desktop, "QUEUE_RESTORE_FILE", snapshot):
@@ -108,8 +111,8 @@ class QueueRestoreOrderTests(Fixture):
             # 恢复完成前 _save_queue_snapshot 必须是 no-op，旧快照不能被覆盖。
             self.assertFalse(w._queue_restored)
             w.add_paths([new])
-            self.assertEqual(snapshot.read_text(encoding="utf-8").strip(), str(old),
-                             "恢复前导入不应覆盖旧快照")
+            self.assertEqual(json.loads(snapshot.read_text(encoding="utf-8"))["files"][0]["path"],
+                             str(old), "恢复前导入不应覆盖旧快照")
             # 驱动事件循环，让 400ms 恢复计时器触发。
             deadline = time.time() + 3
             while not w._queue_restored and time.time() < deadline:
@@ -119,9 +122,28 @@ class QueueRestoreOrderTests(Fixture):
             # 恢复后旧队列与新导入的文件都应保留，且快照包含两者。
             self.assertIn(old, w.sources)
             self.assertIn(new, w.sources)
-            saved = [ln for ln in snapshot.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            saved = [entry["path"] for entry in
+                     json.loads(snapshot.read_text(encoding="utf-8"))["files"]]
             self.assertIn(str(old), saved)
             self.assertIn(str(new), saved)
+            # 上次的处理结果也要恢复，否则队列会把已完成的文件显示成「等待处理」。
+            self.assertEqual(w.records[str(old)]["status"], "done")
+            self.assertEqual(w.records[str(old)]["message"], "已生成 · 3 条字幕")
+            w.close()
+
+    def test_unreadable_snapshot_is_ignored_and_queue_starts_empty(self):
+        """快照损坏时按空队列启动，不能让恢复流程抛错。"""
+        snapshot = self.root / "queue_restore.json"
+        snapshot.write_text("not json at all", encoding="utf-8")
+        with patch.object(desktop, "QUEUE_RESTORE_FILE", snapshot):
+            w = desktop.Window(self.settings, self.root / "gui-settings.json")
+            w.setAttribute(Qt.WA_DontShowOnScreen)
+            deadline = time.time() + 3
+            while not w._queue_restored and time.time() < deadline:
+                self.qt.processEvents()
+                time.sleep(0.02)
+            self.assertTrue(w._queue_restored)
+            self.assertEqual(w.sources, [])
             w.close()
 
 
