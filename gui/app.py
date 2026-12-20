@@ -29,6 +29,9 @@ from backend import (
 )
 from desktop_instance import APP_TITLE, activate_window, instance_lock_path
 
+# 队列快照：导入/移除文件时实时写盘，启动时先读入旧队列再接受新导入。
+QUEUE_RESTORE_FILE = DATA / "queue_restore.txt"
+
 
 def configure_qt_plugins():
     """Point Qt at the PyQt5 plugin directory explicitly. Qt 5 derives its default plugin
@@ -205,6 +208,41 @@ class Window(QMainWindow):
         if self.load_error:
             self.log.appendPlainText(self.load_error)
             self.status.setText("上次设置读取失败，请检查参数设置；详情见运行日志。")
+        # 恢复完成前禁止写快照，否则刚打开窗口时导入的新文件会先把只有新文件
+        # 的列表写盘，覆盖掉上一次的队列。计时器触发、旧队列读入后才解除保护。
+        self._queue_restored = False
+        if QUEUE_RESTORE_FILE.exists():
+            QTimer.singleShot(400, self._restore_queue_from_file)
+        else:
+            self._queue_restored = True
+
+    def _restore_queue_from_file(self):
+        """启动时从 .gui/queue_restore.txt 恢复上次导入的文件队列。"""
+        path = QUEUE_RESTORE_FILE
+        try:
+            lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()] if path.exists() else []
+        except OSError:
+            lines = []
+        existing = [p for p in lines if os.path.isfile(p)]
+        if existing:
+            self.add_paths([Path(p) for p in existing])
+            self.log.appendPlainText(
+                f"已恢复上次队列：{len(existing)} 个文件"
+                f"（快照中 {len(lines) - len(existing)} 个已不存在，已跳过）。")
+        # 旧队列已读入（或确认无快照），此后导入/移除才会写快照。
+        self._queue_restored = True
+        self._save_queue_snapshot()
+
+    def _save_queue_snapshot(self):
+        """把当前队列全量写入快照；恢复旧队列完成前不写，避免覆盖旧快照。"""
+        if not getattr(self, "_queue_restored", True):
+            return
+        try:
+            paths = [str(s) for s in self.sources]
+            QUEUE_RESTORE_FILE.write_text(
+                "\n".join(paths) + ("\n" if paths else ""), encoding="utf-8")
+        except OSError:
+            pass
 
     def make_sidebar(self):
         side = QWidget()
@@ -731,11 +769,13 @@ class Window(QMainWindow):
             self.import_hint.setText(f"已加入队列 {len(added)} 个文件，当前文件完成后自动处理。")
             self.status.setText(f"已准备 {len(self.sources)} 个文件")
             self.update_progress()
+            self._save_queue_snapshot()
             return
         self.sources.extend(added)
         self.refresh_table()
         self.import_hint.setText(f"新增 {len(added)} 个文件；已自动去重。" + (f"忽略 {ignored} 个非音视频文件。" if ignored else ""))
         self.status.setText(f"已准备 {len(self.sources)} 个文件")
+        self._save_queue_snapshot()
 
     def refresh_table(self):
         self.table.setRowCount(len(self.sources))
@@ -758,6 +798,7 @@ class Window(QMainWindow):
             self.sources = [p for i, p in enumerate(self.sources) if i not in rows]
             self.refresh_table()
             self.preview_selected()
+            self._save_queue_snapshot()
 
     def clear_files(self):
         if not self.busy:
@@ -766,6 +807,7 @@ class Window(QMainWindow):
             self.refresh_table()
             self.preview_selected()
             self.status.setText("队列为空")
+            self._save_queue_snapshot()
 
     def dragEnterEvent(self, event):
         # Dropping is allowed while a run is in progress; add_paths queues new files.

@@ -65,6 +65,10 @@ class Fixture(unittest.TestCase):
         # All temporary test cleanup is confined to the workspace's dedicated GUI directory.
         assert self.root.resolve().is_relative_to(DATA.resolve())
         self.addCleanup(self.temp.cleanup)
+        # 队列快照是全局共享的；每个测试用独立路径避免相互污染。
+        self._queue_file_patch = patch.object(desktop, "QUEUE_RESTORE_FILE", self.root / "queue_restore.txt")
+        self._queue_file_patch.start()
+        self.addCleanup(self._queue_file_patch.stop)
         self.engine = self.root / "engine" / "infer.exe"
         self.engine.parent.mkdir()
         self.engine.write_bytes(b"fixture")
