@@ -1,5 +1,47 @@
 {
   "engine_url": "https://github.com/TransWithAI/Faster-Whisper-TransWithAI-ChickenRice/releases/download/v1.10/",
+  "rocblas_url": "https://github.com/likelovewant/ROCmLibs-for-gfx1103-AMD780M-APU/releases/download/v0.7.1.1/",
+  "rocblas_packages": {
+    "gfx1010-gfx1011-gfx1012": {
+      "arches": [
+        "gfx1010",
+        "gfx1011",
+        "gfx1012"
+      ],
+      "size": 23834607,
+      "sha256": "c6dab1c495c0bc40aca3ae4e30146d2f61e4c09e5b2c2a50db710cdf9ccad29f",
+      "dll_sha256": "8ef45dec06bcbff56493b121df5e4d4209bbd0c845b478dd97dff86bfb52cb90",
+      "library_sha256": "348d2863ff8fc353dce382c58bc2604d072afe77b258ff91556cadcb03605484"
+    },
+    "official.rocm": {
+      "arches": [
+        "gfx1030"
+      ],
+      "size": 61050237,
+      "sha256": "65eee647ce834a956f40abd178db2843141308c9632c60d40e81de6ba3fe8afb",
+      "dll_sha256": "5c001a3a4693f344899d36bc31c6202681fa467e9e25b127a42067c6732b3fc5",
+      "library_sha256": "2d02b872afab1d536d82de7e0429720bd0782cab685a49fb8db762c3d7722ad3"
+    },
+    "gfx1031-gfx1032": {
+      "arches": [
+        "gfx1031",
+        "gfx1032"
+      ],
+      "size": 18272374,
+      "sha256": "9b1cdb30b750ab4a2b61e61133947857550be050c63f2fd5d4c85e169c30d361",
+      "dll_sha256": "f758d9f90db66393475e3efcf70165159cb21833ecd032a5fef4ec1bafefbd77",
+      "library_sha256": "f99d5bba27b23c09c6a7c20dcd64a30f239fc1a008422b5481466d71a24ab41c"
+    },
+    "gfx1034-gfx1035-gfx1036": {
+      "arches": [
+        "gfx1034"
+      ],
+      "size": 23511666,
+      "sha256": "72ba7fc271e8130d20edd9e91545cfa8a30d35f244b748526999d45b8bf10b1a",
+      "dll_sha256": "1b11a6869af4d685ebe332ad58f1f48a7d803f684ba399e2bc02adc659e77d41",
+      "library_sha256": "571f70aee55c58a3408bd6f2f14d70c66fc7aebc7c709acae56e578296ca4d89"
+    }
+  },
   "engines": {
     "cu118": {
       "size": 2423026019,

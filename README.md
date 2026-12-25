@@ -25,15 +25,28 @@
 
 ## AMD 显卡
 
-首次下载会识别显卡，自动选择对应引擎。支持上游列出的 **Radeon RX 5000、6000、7000、9000 系列独显**，具体型号见[上游支持列表](https://github.com/TransWithAI/Faster-Whisper-TransWithAI-ChickenRice/blob/v1.10/README.md#amd-显卡rocmhip-amd-gpu-rocmhip)。请先安装 AMD 显卡驱动。引擎自带 ROCm/HIP 运行文件。
+### RX 5700、6750 XT 等显卡报错找不到 TensileLibrary
 
-**RX 6800 XT 提示缺少 gfx1030 或 TensileLibrary**：`gfx103x_dgpu` 是这张显卡对应的引擎，上游 v1.10 包缺少它需要的 rocBLAS 计算库。安装 [AMD HIP SDK for Windows 6.4.2](https://rocm.docs.amd.com/projects/install-on-windows/en/docs-6.4.2/index.html)，包含 rocBLAS 组件，然后关闭并重新打开工作台，选择 **AMD GPU** 重试。工作台会为识别到的 RX 6800、6800 XT、6900 XT 和 6950 XT 从本机 SDK 查找计算库。已有的模型可以继续使用。
+如果日志在 VAD 完成后出现 `rocBLAS error: Cannot read ... TensileLibrary.dat`，请使用 **v0.1.4 或更新版本**。上游 v1.10 的 RX 5000 和 RX 6000 引擎缺少这些显卡对应的 rocBLAS 内核和索引。单独重装同一个引擎包仍会缺文件。
 
-如果是自定义安装路径、多张 AMD 显卡或仍提示找不到库，可在 Windows 用户环境变量中新建 `ROCBLAS_TENSILE_LIBPATH`，填入 SDK 实际的库目录，例如 `C:\Program Files\AMD\ROCm\6.4\bin\rocblas\library`，确认其中有文件名带 `gfx1030` 的数据文件和计算内核，再重启工作台。需要先出字幕时，可在参数设置中选择 **CPU**。[上游用户的解决记录](https://github.com/TransWithAI/Faster-Whisper-TransWithAI-ChickenRice/issues/67#issuecomment-5584295609)
+1. 在原工作台选择 **AMD GPU** 和 **自动精度**，关闭窗口。把新版 Windows 压缩包解压后的内容复制到原工作台目录，覆盖同名文件。
+2. **重新双击 `首次使用-下载所需文件.cmd`**。已有的匹配引擎和模型会复用。脚本优先读取 HIP 的第一个可见设备，必要时再按显卡型号判断，自动下载对应的 [Windows ROCm 7.1.1 社区补充包](https://github.com/likelovewant/ROCmLibs-for-gfx1103-AMD780M-APU/releases/tag/v0.7.1.1)。无需另装 HIP SDK。
+3. 看到“准备完成”后重新打开工作台，用一段有对白的短音频测试。日志应显示“使用 rocBLAS 计算库”和 `engine\rocblas-7.1.1` 下的目录。确认生成的字幕有内容。
 
-**已经使用旧版的 AMD 用户**：在工作台中将运行设备改为“AMD GPU”，关闭窗口保存选择，再运行 `首次使用-下载所需文件.cmd`。模型会复用，旧引擎会保存在 `.setup` 的备份目录。AMD 默认选择“自动精度”。
+**手动下载或离线安装**时，把下表中对应的一个 `.7z` 原样放进工作台的 `.setup` 文件夹，再运行上面的脚本。无需解压或手动覆盖 DLL。RX 5700 / 5700 XT 选第一行。脚本窗口也会打印所需文件名。
 
-RX 580、Vega、890M / 8060S / 860M 等未支持型号会使用 CPU。同时有 NVIDIA 和 AMD 显卡时默认使用 NVIDIA，也可按上述步骤切换到 AMD。
+| 日志中的架构 | 常见显卡 | 下载文件 |
+| --- | --- | --- |
+| `gfx1010`、`gfx1011`、`gfx1012` | RX 5300、5500、5600、5700 系列 | [gfx1010-gfx1011-gfx1012.7z](https://github.com/likelovewant/ROCmLibs-for-gfx1103-AMD780M-APU/releases/download/v0.7.1.1/gfx1010-gfx1011-gfx1012.7z) |
+| `gfx1030` | RX 6800、6900 XT、6950 XT 桌面卡 | [official.rocm.7z](https://github.com/likelovewant/ROCmLibs-for-gfx1103-AMD780M-APU/releases/download/v0.7.1.1/official.rocm.7z) |
+| `gfx1031`、`gfx1032` | RX 6600、6650、6700、6750 系列 | [gfx1031-gfx1032.7z](https://github.com/likelovewant/ROCmLibs-for-gfx1103-AMD780M-APU/releases/download/v0.7.1.1/gfx1031-gfx1032.7z) |
+| `gfx1034` | RX 6400、6500 XT | [gfx1034-gfx1035-gfx1036.7z](https://github.com/likelovewant/ROCmLibs-for-gfx1103-AMD780M-APU/releases/download/v0.7.1.1/gfx1034-gfx1035-gfx1036.7z) |
+
+安装脚本会校验压缩包、DLL 和计算库目录的 SHA-256，在引擎内将原版 DLL 备份为 `rocblas.dll.v1.10`，再安装配套文件。工作台只给推理子进程设置库路径。若仍出错，请附上显卡完整型号、下载窗口和运行日志中的 `gfx` 报错。可先切换 **CPU** 生成字幕。
+
+### 其他 AMD 显卡
+
+RX 7000 和 RX 9000 系列独显使用引擎自带的计算库。请先安装 AMD 显卡驱动，具体型号见[上游说明](https://github.com/TransWithAI/Faster-Whisper-TransWithAI-ChickenRice/blob/v1.10/README.md#amd-显卡rocmhip-amd-gpu-rocmhip)。同时有 NVIDIA 和 AMD 显卡时默认使用 NVIDIA。要切换设备，先在工作台保存选择并关闭窗口，再运行下载脚本。RX 580、Vega、890M / 8060S / 860M 等未适配型号可使用 CPU。
 
 ## 日常使用
 
@@ -76,7 +89,7 @@ RX 580、Vega、890M / 8060S / 860M 等未支持型号会使用 CPU。同时有 
    ```
 
 2. **只下载本机代号的 `nomodel` 数字分卷。** 在[引擎 v1.10 的下载文件列表](https://github.com/TransWithAI/Faster-Whisper-TransWithAI-ChickenRice/releases/expanded_assets/v1.10)按 `Ctrl+F` 搜索“代号-nomodel.zip.000”，例如 `cu122-nomodel.zip.000`。代号以 `cu` 开头时下载 `.0000` 和 `.0001` 两卷，以 `gfx` 开头时只下载 `.0000`。跳过 `.manifest` 和带 `-transcribe`、`-translate` 的文件。也可以在另一台电脑下载后拷回来。
-3. **放好分卷，再运行脚本。** 保留下载文件的原名和分卷格式，把它们直接放进工作台的 `.setup` 文件夹。例如第一卷的路径是 `.setup\faster_whisper_transwithai_windows_cu122-nomodel.zip.0000`。再次双击 `首次使用-下载所需文件.cmd`，脚本会校验本地分卷，自动合并并安装到 `engine`。看到 **“准备完成！”** 后，双击 `启动字幕工作台.bat` 即可使用。
+3. **放好分卷，再运行脚本。** RX 5000、RX 6000 用户如果无法联网，还要把 [AMD 补充包](#amd-显卡)一起放入 `.setup`。 保留下载文件的原名和分卷格式，把它们直接放进工作台的 `.setup` 文件夹。例如第一卷的路径是 `.setup\faster_whisper_transwithai_windows_cu122-nomodel.zip.0000`。再次双击 `首次使用-下载所需文件.cmd`，脚本会校验本地分卷，自动合并并安装到 `engine`。看到 **“准备完成！”** 后，双击 `启动字幕工作台.bat` 即可使用。
 
 ## 怎么手动下载所需模型？
 

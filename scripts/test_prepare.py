@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 import zipfile
 
 import prepare
+import amd_rocblas as amd
 
 
 def spec(data):
@@ -278,6 +279,96 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(prepare.engine_ready(self.root / "engine"))
         self.assertEqual((self.root / "engine/engine-variant.txt").read_text(), "gfx110x_all")
         self.assertEqual((Path(saved["translate_model"]) / "model.bin").read_bytes(), b"weights")
+
+    @unittest.skipUnless(prepare.os.name == "nt", "Windows HIP")
+    def test_hip_device_zero_takes_priority_and_cim_handles_mobile_cards(self):
+        hip = self.root / "_internal/_rocm_sdk_core/bin/hipInfo.exe"
+        hip.parent.mkdir(parents=True)
+        hip.touch()
+        with patch.object(prepare.subprocess, "check_output",
+                          return_value=b"gcnArchName:   gfx1010:xnack-\r\ngcnArchName: gfx1030"):
+            self.assertEqual(amd.gpu_arch(self.root), "gfx1010")
+        hip.unlink()
+        for card, expected in (("5700 XT", "gfx1010"), ("5500M", "gfx1012"), ("6900 XT", "gfx1030"),
+                               ("6800M", "gfx1031"), ("6800S", "gfx1032"), ("6500 XT", "gfx1034")):
+            with self.subTest(card=card), patch.object(prepare.subprocess, "check_output",
+                    return_value=b"AMD Radeon(TM) Graphics\nAMD Radeon RX " + card.encode()):
+                self.assertEqual(amd.gpu_arch(self.root), expected)
+        with patch.object(prepare.subprocess, "check_output", return_value=b"RX 5700 XT\nRX 6750 XT"):
+            self.assertIsNone(amd.gpu_arch(self.root))
+
+    def test_rocblas_repair_is_offline_and_rolls_back_if_dll_is_busy(self):
+        engine = self.root / "engine"
+        dll = engine / amd.BIN / "rocblas.dll"
+        dll.parent.mkdir(parents=True)
+        dll.write_bytes(b"original")
+        name, info = amd.PACKAGES["gfx1010"]
+        archive = self.cache / (name + ".7z")
+        archive.write_bytes(b"package")
+        files = {"Kernels.so-000-gfx1010.hsaco": b"kernel", "TensileLibrary_lazy_gfx1010.dat": b"index"}
+        def unpack(command, cwd, **kwargs):
+            folder = cwd / name / "library"
+            folder.mkdir(parents=True)
+            for filename, data in files.items():
+                (folder / filename).write_bytes(data)
+            (folder.parent / "rocblas.dll").write_bytes(b"paired")
+            return prepare.subprocess.CompletedProcess(command, 0)
+        unpack([], self.root)
+        library = amd.library_path(engine, "gfx1010")
+        with patch.dict(info, **spec(b"package"), dll_sha256=spec(b"paired")["sha256"],
+                        library_sha256=amd.library_digest(self.root / name / "library")), \
+                patch.object(prepare, "ORIGINAL_DLL", amd.dll_digest(engine)), \
+                patch.object(prepare.shutil, "which", return_value="tar.exe"), \
+                patch.object(prepare.subprocess, "run", side_effect=unpack) as tar, \
+                patch.object(prepare, "urlopen") as network:
+            prepare.prepare_rocblas(self.root, "gfx1010", check=True)
+            tar.assert_not_called()
+            prepare.prepare_rocblas(self.root, "gfx1010")
+            prepare.prepare_rocblas(self.root, "gfx1010")
+            self.assertEqual(tar.call_count, 1)
+            self.assertEqual(dll.read_bytes(), b"paired")
+            self.assertEqual(dll.with_suffix(".dll.v1.10").read_bytes(), b"original")
+            kernel = library / "Kernels.so-000-gfx1010.hsaco"
+            kernel.write_bytes(b"damaged")
+            with patch.object(Path, "replace", side_effect=PermissionError), self.assertRaises(PermissionError):
+                prepare.prepare_rocblas(self.root, "gfx1010")
+            self.assertEqual(kernel.read_bytes(), b"damaged")
+            prepare.prepare_rocblas(self.root, "gfx1010")
+            self.assertTrue(amd.verified_library(engine, "gfx1010"))
+            dll.write_bytes(b"custom")
+            with self.assertRaisesRegex(RuntimeError, "自定义"):
+                prepare.prepare_rocblas(self.root, "gfx1010")
+            self.assertEqual(dll.read_bytes(), b"custom")
+            network.assert_not_called()
+
+    def test_manual_5700_engine_gets_repaired_even_when_already_installed(self):
+        target = self.root / "engine"
+        target.mkdir()
+        (target / "engine-variant.txt").write_text("gfx101x_dgpu")
+        with patch.object(prepare, "detect_engine", return_value=("gfx101x_dgpu", "amd")), \
+                patch.object(prepare.subprocess, "check_output", return_value=b"AMD Radeon RX 5700"), \
+                patch.object(prepare, "engine_ready", return_value=True), \
+                patch.object(prepare, "prepare_gui"), patch.object(prepare, "prepare_model", return_value=None), \
+                patch.object(prepare, "download") as download, patch.object(prepare, "prepare_rocblas") as supplement:
+            prepare.prepare(self.root)
+            supplement.assert_called_once_with(self.root, "gfx1010", False)
+            download.assert_not_called()
+
+    def test_reused_6750xt_engine_still_prepares_supplement(self):
+        root = self.root
+        target = root / "engine"
+        target.mkdir()
+        (target / "engine-variant.txt").write_text("gfx103x_dgpu")
+        with patch.object(prepare, "detect_engine", return_value=("gfx103x_dgpu", "amd")), \
+                patch.object(prepare, "gpu_arch", return_value="gfx1031"), \
+                patch.object(prepare, "engine_ready", return_value=True), \
+                patch.object(prepare, "prepare_gui"), patch.object(prepare, "prepare_model", return_value=None), \
+                patch.object(prepare, "download") as download, patch.object(prepare, "prepare_rocblas") as supplement:
+            prepare.prepare(root)
+            supplement.assert_called_once_with(root, "gfx1031", False)
+            download.assert_not_called()
+            prepare.prepare(root, check=True)
+            supplement.assert_called_with(root, "gfx1031", True)
 
     def test_gui_changes_during_download_are_preserved(self):
         path = self.root / ".gui/settings.json"

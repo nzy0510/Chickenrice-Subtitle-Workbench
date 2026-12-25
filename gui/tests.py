@@ -20,6 +20,7 @@ from PyQt5.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PyQt5.QtGui import QDragEnterEvent, QDropEvent
 from PyQt5.QtWidgets import QApplication
 
+import amd_rocblas as amd
 import app as desktop
 import backend
 from backend import (DATA, PRESETS, ROOT, Runner, Settings, WorkQueue, build_args, discover_files,
@@ -200,9 +201,67 @@ class BackendTests(Fixture):
             os.environ.pop("ROCBLAS_TENSILE_LIBPATH", None)
             with self.assertRaisesRegex(ValueError, "HIP SDK 6.4.2"):
                 self.runner().run([self.source()], settings)
-            os.environ["ROCBLAS_TENSILE_LIBPATH"] = str(self.root / "manual")
+            os.environ["ROCBLAS_TENSILE_LIBPATH"] = str(self.root / "missing")
+            with self.assertRaisesRegex(ValueError, "gfx1030"):
+                self.runner().run([self.source()], settings)
+            (lib / "Kernels.so-000-gfx1030.hsaco").write_bytes(b"kernel")
+            os.environ["ROCBLAS_TENSILE_LIBPATH"] = str(lib)
             run = self.runner().run([self.source()], settings)
             self.assertEqual(run["results"][0]["status"], "done")
+
+    @unittest.skipUnless(os.name == "nt", "Windows ROCm")
+    def test_verified_radeon_library_reaches_only_child_despite_stale_sdk(self):
+        runtime = self.engine.parent / amd.BIN
+        runtime.mkdir(parents=True)
+        (runtime / "rocblas.dll").write_bytes(b"matching DLL")
+        for arch, variant, name in (("gfx1010", "gfx101x_dgpu", b"RX 5700 XT"),
+                                    ("gfx1031", "gfx103x_dgpu", b"RX 6750 XT")):
+            (self.engine.parent / "engine-variant.txt").write_text(variant)
+            library = amd.library_path(self.engine.parent, arch)
+            library.mkdir(parents=True)
+            (library / f"TensileLibrary_lazy_{arch}.dat").write_bytes(b"index")
+            kernel = library / f"Kernels.so-000-{arch}.hsaco"
+            kernel.write_bytes(b"kernel")
+            self.fake.write_text("import os\nprint('LIB=' + os.environ['ROCBLAS_TENSILE_LIBPATH'], flush=True)\n"
+                                 + FAKE_ENGINE, encoding="utf-8")
+            stale = str(self.root / "old-sdk")
+            settings = replace(self.settings, device="amd", compute="auto")
+            with patch.dict(os.environ, {"ROCBLAS_TENSILE_LIBPATH": stale}), \
+                    patch("backend.subprocess.check_output", return_value=b"AMD Radeon " + name), \
+                    patch.dict(amd.PACKAGES[arch][1], dll_sha256=amd.dll_digest(self.engine.parent),
+                               library_sha256=amd.library_digest(library)):
+                events = []
+                run = self.runner(lambda *e: events.append(e)).run([self.source(arch)], settings)
+                self.assertEqual(run["results"][0]["status"], "done")
+                self.assertIn(("log", "LIB=" + str(library.resolve())), events)
+                self.assertEqual(os.environ["ROCBLAS_TENSILE_LIBPATH"], stale)
+                kernel.write_bytes(b"broken")
+                with self.assertRaisesRegex(ValueError, arch):
+                    self.runner().run([self.source(arch + "-broken")], settings)
+
+    @unittest.skipUnless(os.name == "nt", "Windows ROCm")
+    def test_5700_missing_library_stops_before_vad_for_manual_and_marked_engines(self):
+        runtime = self.engine.parent / "_internal/_rocm_sdk_libraries_custom/bin"
+        runtime.mkdir(parents=True)
+        (self.engine.parent / "_internal/amdhip64_7.dll").touch()
+        settings = replace(self.settings, device="amd", compute="auto")
+        with patch("backend.subprocess.check_output", return_value=b"AMD Radeon RX 5700 XT"), \
+                patch.dict(os.environ, {"ROCBLAS_TENSILE_LIBPATH": str(self.root / "old")}):
+            for marked in (False, True):
+                if marked:
+                    (self.engine.parent / "engine-variant.txt").write_text("gfx101x_dgpu")
+                with self.subTest(marked=marked), self.assertRaisesRegex(ValueError, "gfx1010.*首次使用"):
+                    self.runner().run([self.source()], settings)
+
+    def test_newer_amd_uses_bundled_library_when_override_is_for_an_old_card(self):
+        (self.engine.parent / "engine-variant.txt").write_text("gfx110x_all")
+        library = self.engine.parent / amd.BIN / "rocblas/library"
+        library.mkdir(parents=True)
+        (library / "TensileLibrary_lazy_gfx1101.dat").write_bytes(b"index")
+        (library / "Kernels.so-000-gfx1101.hsaco").write_bytes(b"kernel")
+        with patch.dict(os.environ, {"ROCBLAS_TENSILE_LIBPATH": str(self.root / "old")}), \
+                patch("backend.gpu_arch", return_value="gfx1101"):
+            self.assertEqual(backend.amd_library(self.engine), library.resolve())
 
     def test_wrong_gpu_engine_is_blocked_but_cpu_can_use_either(self):
         source = self.source()

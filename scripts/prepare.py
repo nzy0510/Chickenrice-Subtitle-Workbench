@@ -19,7 +19,10 @@ from urllib.request import Request, urlopen
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
-RESOURCES = json.loads(Path(__file__).with_name("resources.json").read_text(encoding="utf-8"))
+sys.path.insert(0, str(ROOT / "gui"))
+from amd_rocblas import (BIN, BUNDLED, ORIGINAL_DLL, PACKAGES, RESOURCES, dll_digest, gpu_arch,
+                         has_library, library_digest, library_path, verified_library)
+
 BLOCK = 1024 * 1024
 
 
@@ -188,9 +191,20 @@ def engine_matches(directory, variant, device=None):
         return True
     marker = directory / "engine-variant.txt"
     if marker.is_file():
-        return marker.read_text(encoding="utf-8").strip() == variant
-    # Older installations have no marker. Keep CUDA installs usable, but never
-    # mistake one for an AMD package or guess an unmarked AMD package's GFX family.
+        if marker.read_text(encoding="utf-8").strip() != variant:
+            return False
+        if variant in BUNDLED and (directory / BIN).is_dir():
+            return (directory / BIN / "rocblas.dll").is_file() and all(
+                has_library(directory / BIN / "rocblas/library", arch) for arch in BUNDLED[variant])
+        return True
+    # v1.10 uses the same HIP core and CT2 binaries for RDNA1/2. Recognize
+    # manually unpacked copies only when their runtime matches this build.
+    if variant in ("gfx101x_dgpu", "gfx103x_dgpu"):
+        hip = directory / "_internal/_rocm_sdk_core/bin/amdhip64_7.dll"
+        return (hip.is_file() and hashlib.sha256(hip.read_bytes()).hexdigest()
+                == "9d369377a68f23442e37c4c4a824b003d116357da98f9e6a308b01685b963c8b"
+                and (directory / BIN / "rocblas.dll").is_file())
+    # Keep older, unmarked CUDA installations usable.
     return not variant.startswith("gfx") and not any(directory.rglob("amdhip64*.dll"))
 
 
@@ -261,7 +275,8 @@ def install_engine(variant, root, cache, device=None):
             needed = sum(item.file_size for item in package.infolist())
             if shutil.disk_usage(staging).free < needed + 32 * BLOCK:
                 raise RuntimeError("磁盘剩余空间不足，请腾出空间后重新运行。下载的文件已保留。")
-            package.extractall(staging)
+            # Long ROCm kernel names can exceed MAX_PATH in the temporary directory.
+            package.extractall("\\\\?\\" + str(staging) if os.name == "nt" and not str(staging).startswith("\\\\") else staging)
         candidates = [p.parent for p in staging.rglob("infer.exe") if engine_ready(p.parent)]
         if len(candidates) != 1:
             raise RuntimeError("下载包中缺少字幕处理程序，请检查下载版本。")
@@ -282,6 +297,65 @@ def install_engine(variant, root, cache, device=None):
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     archive.unlink()
+
+
+def prepare_rocblas(root, arch, check=False):
+    engine = root / "engine"
+    target = library_path(engine, arch)
+    dll = engine / BIN / "rocblas.dll"
+    if not all(path.resolve().is_relative_to(engine.resolve()) for path in (target, dll)):
+        raise RuntimeError("rocBLAS 安装目录指向了引擎以外的位置。")
+    name, spec = PACKAGES[arch]
+    if verified_library(engine, arch):
+        print(f"{arch} 计算库已准备好。")
+        return
+    if check:
+        print(f"{arch} 计算库尚需安装或修复：{name}.7z")
+        return
+    current = dll_digest(engine)
+    if current not in (None, ORIGINAL_DLL) and not any(current == info["dll_sha256"] for _, info in PACKAGES.values()):
+        if not target.parent.exists() and has_library(dll.parent / "rocblas/library", arch):
+            print(f"保留已有的 {arch} 自定义计算库。")
+            return
+        raise RuntimeError(f"检测到自定义 rocblas.dll，已保留。请先还原 v1.10 原版 DLL，再修复 {arch}。")
+    cache = root / ".setup"
+    archive = cache / (name + ".7z")
+    print(f"正在检查 {arch} 社区计算库（包含 rocblas.dll）：{archive.name}")
+    download(RESOURCES["rocblas_url"] + archive.name, archive, spec, f"{arch} 计算库")
+    tar = shutil.which("tar.exe")
+    if not tar:
+        raise RuntimeError("解压 rocBLAS 计算库需要 Windows 的 tar.exe，请检查系统工具后重试。")
+    staging = unpack_directory(cache)
+    try:
+        result = subprocess.run([tar, "-xf", str(archive)], cwd=staging, check=False)
+        source = staging if name == "official.rocm" else staging / name
+        library = source / "library"
+        replacement = source / "rocblas.dll"
+        if (result.returncode or not replacement.is_file() or not library.is_dir()
+                or hashlib.sha256(replacement.read_bytes()).hexdigest() != spec["dll_sha256"]
+                or library_digest(library) != spec["library_sha256"] or not has_library(library, arch)):
+            raise RuntimeError(f"{arch} 计算库解压或校验失败，请检查磁盘空间和工作台路径。")
+        # Preserve the original DLL. Replace it only after its matching data is in place.
+        backup = dll.with_suffix(".dll.v1.10")
+        if current == ORIGINAL_DLL and not backup.exists():
+            shutil.copyfile(dll, staging / "original")
+            (staging / "original").rename(backup)
+        target.parent.mkdir(exist_ok=True)
+        previous = staging / "previous"
+        if target.exists():
+            target.rename(previous)
+        try:
+            library.rename(target)
+            replacement.replace(dll)
+        except OSError:
+            if target.exists():
+                target.rename(staging / "incomplete")
+            if previous.exists():
+                previous.rename(target)
+            raise
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    print(f"{arch} 计算库已准备好。")
 
 
 def prepare_model(task, settings, root, check=False):
@@ -348,6 +422,11 @@ def prepare(root, both=False, check=False):
     else:
         prepare_gui(root, cache)
         install_engine(variant, root, cache, device)
+    if device == "amd" and variant in ("gfx101x_dgpu", "gfx103x_dgpu"):
+        arch = gpu_arch(root / "engine")
+        if arch not in PACKAGES or not arch.startswith(variant[:6]):
+            raise RuntimeError(f"无法为 {variant} 匹配当前 HIP 设备（{arch or '未知'}）。请检查显卡驱动和多显卡设置。")
+        prepare_rocblas(root, arch, check)
     model_paths = {}
     for task in (("translate", "transcribe") if both else ("translate",)):
         model = prepare_model(task, settings, root, check)

@@ -15,6 +15,11 @@ from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from pathlib import Path
 
+if __package__:
+    from .amd_rocblas import BIN, BUNDLED, PACKAGES, gpu_arch, has_library, library_path, verified_library
+else:
+    from amd_rocblas import BIN, BUNDLED, PACKAGES, gpu_arch, has_library, library_path, verified_library
+
 if os.name == "nt":
     if __package__:
         from .windows_job import EngineJob
@@ -168,48 +173,47 @@ def engine_supports_device(device, engine=ENGINE):
     return (device == "amd") == amd_engine
 
 
-def uses_desktop_gfx1030():
-    """Only apply the workaround when the AMD adapter model is unambiguous."""
-    try:
-        names = subprocess.check_output([
-            "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-            "Get-CimInstance Win32_VideoController -ErrorAction Stop | Select-Object -ExpandProperty Name",
-        ], timeout=8, creationflags=subprocess.CREATE_NO_WINDOW, stderr=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    amd = [name for name in names.splitlines() if re.search(rb"AMD|Radeon", name, re.I)]
-    return bool(amd) and all(re.search(rb"\bRX\s*(?:6800(?:\s*XT)?|69[05]0\s*XT)\s*$", name, re.I)
-                             for name in amd)
-
-
-def gfx1030_library(engine):
+def amd_library(engine):
     """Locate the external rocBLAS catalog for an affected Windows AMD engine."""
-    if os.name != "nt" or os.environ.get("ROCBLAS_TENSILE_LIBPATH"):
+    if os.name != "nt":
         return None
-    marker = engine.parent / "engine-variant.txt"
-    bundled = engine.parent / "_internal/_rocm_sdk_libraries_custom/bin/rocblas/library"
-    if marker.is_file():
-        if marker.read_text(encoding="utf-8").strip() != "gfx103x_dgpu":
-            return None
-    elif not bundled.is_dir():
+    folder = engine.parent
+    marker = folder / "engine-variant.txt"
+    variant = marker.read_text(encoding="utf-8").strip() if marker.is_file() else ""
+    bundled = folder / BIN / "rocblas/library"
+    manual = os.environ.get("ROCBLAS_TENSILE_LIBPATH")
+    if variant in BUNDLED and not manual:
         return None
-    catalogs = ("TensileLibrary_lazy_gfx1030.dat", "TensileLibrary_gfx1030.dat")
-    if any((bundled / name).is_file() for name in (*catalogs, "TensileLibrary.dat")):
+    arch = gpu_arch(folder)
+    if variant in BUNDLED or (not variant and arch and arch.startswith(("gfx11", "gfx12"))):
+        if manual and arch and not has_library(Path(manual), arch) and has_library(bundled, arch):
+            return bundled.resolve()
         return None
-    if not uses_desktop_gfx1030():
+    if arch not in PACKAGES:
+        if variant:
+            raise ValueError(f"未能为 {variant} 匹配 HIP 设备（{arch or '未知'}），请检查驱动和多显卡设置。")
         return None
+    if verified_library(folder, arch):
+        return library_path(folder, arch).resolve()
+    hint = f"缺少或损坏了 {arch} 的 rocBLAS 计算库。请关闭工作台，运行“首次使用-下载所需文件.cmd”修复，或切换到 CPU。"
+    if (folder / "rocblas-7.1.1").exists():
+        raise ValueError(hint)
+    # Preserve existing working manual and HIP SDK configurations.
+    if manual and has_library(Path(manual), arch):
+        return None
+    if has_library(bundled, arch):
+        return bundled.resolve()
+    if arch != "gfx1030":
+        raise ValueError(hint)
     sdk_roots = []
     if os.environ.get("HIP_PATH"):
         sdk_roots.append(Path(os.environ["HIP_PATH"]))
     sdk_roots.append(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "AMD/ROCm/6.4")
     for sdk in sdk_roots:
         library = sdk / "bin/rocblas/library"
-        if (any((library / name).is_file() for name in catalogs)
-                and any(p.suffix.lower() in {".co", ".hsaco"} for p in library.glob("*gfx1030*"))):
+        if has_library(library, arch):
             return library.resolve()
-    raise ValueError("缺少 RX 6800/6900 系列显卡（gfx1030）的 rocBLAS 计算库。"
-                     "请安装 Windows 版 AMD HIP SDK 6.4.2（含 rocBLAS）并重新启动工作台，"
-                     "或在参数设置中切换到 CPU。自定义安装路径见 README 的 AMD 显卡说明。")
+    raise ValueError(hint + " 也可使用已有的 HIP SDK 6.4.2。")
 
 
 def validate(settings, sources, engine=ENGINE):
@@ -431,11 +435,11 @@ class Runner:
                     if not env:
                         env.update(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1",
                                    HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
-                        library = gfx1030_library(self.engine) if settings.device == "amd" else None
+                        library = amd_library(self.engine) if settings.device == "amd" else None
                         if library:
                             env["ROCBLAS_TENSILE_LIBPATH"] = str(library)
-                            log.write(f"使用 gfx1030 计算库：{library}\n")
-                            self.emit("log", f"使用 gfx1030 计算库：{library}")
+                            log.write(f"使用 rocBLAS 计算库：{library}\n")
+                            self.emit("log", f"使用 rocBLAS 计算库：{library}")
                     log.write("COMMAND " + subprocess.list2cmdline(command) + "\n")
                     log.flush()
                     self.emit("stage", "正在加载模型…")
@@ -490,10 +494,11 @@ class Runner:
                             log.write(line + "\n")
                             log.flush()
                             self.emit("log", line)
-                            if (settings.device == "amd" and "rocBLAS error: Cannot read" in line
-                                    and "TensileLibrary" in line and re.search(r"\bgfx1030\b", line)):
-                                hint = ("gfx1030 计算库加载失败。请检查 ROCBLAS_TENSILE_LIBPATH 指向的目录，"
-                                        "按 README 的 AMD 显卡说明设置 HIP SDK 6.4.2，或切换到 CPU。")
+                            if settings.device == "amd" and "rocBLAS error: Cannot read" in line:
+                                match = re.search(r"\bgfx[0-9a-f]+\b", line)
+                                arch = match[0] if match else "AMD"
+                                hint = (f"{arch} 计算库加载失败。请关闭工作台，运行“首次使用-下载所需文件.cmd”"
+                                        "修复，或切换到 CPU。")
                                 self.emit("log", hint)
                                 log.write(hint + "\n")
                             event = parse_progress(line)
